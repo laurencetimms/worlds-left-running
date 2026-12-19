@@ -51,6 +51,9 @@ static int hbin(double h) { for (int i = 0; i < NB; i++) if (h < NBH[i]) return 
 #define MAXEV 4000
 static char evText[MAXEV][160];
 static int evTick[MAXEV], nEv;
+/* per-frame sound cues, filled by tick(), drained by the audio renderer */
+#define MAXCUE 64
+static double birthX[MAXCUE], killX[MAXCUE]; static int nBirth, nKill;
 static void note(const char *s) {
   if (nEv >= MAXEV) return;
   snprintf(evText[nEv], 160, "%s", s);
@@ -169,7 +172,7 @@ static void tick(void) {
     double bite = fmin(grass[gi], .005 * c->g.size);
     grass[gi] -= bite; c->e += bite * 1.2;
     c->e -= .0015 + .0009 * c->g.spd * c->g.spd * c->g.size / 3 + c->g.sense * .00002; c->age++;
-    if (c->age > c->last + 400 && c->e > c->g.size * .6 && nG + nb < 700 && nG + nb < MAXC) G[nG + nb++] = child(c);
+    if (c->age > c->last + 400 && c->e > c->g.size * .6 && nG + nb < 700 && nG + nb < MAXC) { G[nG + nb++] = child(c); if (nBirth < MAXCUE) birthX[nBirth++] = c->x / W; }
   }
   nG += nb;
   int k = 0;
@@ -183,7 +186,7 @@ static void tick(void) {
     for (int j = 0; j < nG; j++) { if (G[j].e <= 0) continue; double d = hypot(G[j].x - h->x, G[j].y - h->y); if (d < pd) { pd = d; prey = &G[j]; } }
     if (prey) {
       steer(h, prey->x, prey->y, 0);
-      if (pd < h->g.size + prey->g.size && rnd() < .5) { h->e += .8 + prey->e * .4; prey->e = -1; h->full = t + 150; }
+      if (pd < h->g.size + prey->g.size && rnd() < .5) { h->e += .8 + prey->e * .4; prey->e = -1; h->full = t + 150; if (nKill < MAXCUE) killX[nKill++] = h->x / W; }
     }
     move(h);
     h->e -= .002 + .0008 * h->g.spd * h->g.spd * h->g.size / 5 + h->g.sense * .000015; h->age++;
@@ -259,6 +262,91 @@ static void draw_world(cairo_t *cr) {
 }
 static void dim(cairo_t *cr, double a) { cairo_set_source_rgba(cr, .03, .05, .04, a); cairo_paint(cr); }
 
+/* ---------- sound ----------
+ * Quiet generative score driven by the world:
+ *   drone   D and A, fuller when the grass is lush, brighter when grazers are many
+ *   grains  soft high notes in D minor pentatonic when grazers are born, panned to where
+ *   knocks  low muted notes when a hunter catches a grazer
+ *   pulse   a slow low heartbeat whose pace follows the number of hunters
+ *   bells   a three-note bell for every caption
+ * Output: raw s16le stereo, 48 kHz, 1600 samples per video frame, to stdout.
+ */
+#define SR 48000
+#define SPF (SR / FPS)
+typedef struct { double f, ph, amp, dec, pan, att; int on; } Voice;
+#define NV 48
+static Voice vo[NV];
+static void trig(double f, double amp, double secs, double pan) {
+  int k = 0; double q = 1e9;
+  for (int i = 0; i < NV; i++) { if (!vo[i].on) { k = i; break; } if (vo[i].amp < q) { q = vo[i].amp; k = i; } }
+  vo[k].f = f; vo[k].ph = 0; vo[k].amp = amp; vo[k].dec = exp(-6.9 / (secs * SR)); vo[k].pan = pan; vo[k].att = 0; vo[k].on = 1;
+}
+static const double PENTA[] = {293.66, 349.23, 392.00, 440.00, 523.25, 587.33, 698.46, 783.99};
+#define NC 4
+static const int CL[NC] = {1557, 1617, 1491, 1422}, CR[NC] = {1580, 1640, 1514, 1445};
+static float cbl[NC][1700], cbr[NC][1700]; static int cil[NC], cir[NC]; static float cfl[NC], cfr[NC];
+static double reverb(float x, float *bufs, int *idx, float *filt, const int *len, float b[][1700]) {
+  (void)bufs; double out = 0;
+  for (int i = 0; i < NC; i++) {
+    float y = b[i][idx[i]]; filt[i] = y * .6f + filt[i] * .4f;
+    b[i][idx[i]] = x + filt[i] * .8f; if (++idx[i] >= len[i]) idx[i] = 0; out += y;
+  }
+  return out / NC;
+}
+static int render_audio(double hours, int tpf) {
+  int titleF = 5 * FPS, rulesF = 28 * FPS, endF = 15 * FPS;
+  long runF = (long)(hours * 3600 * FPS) - titleF - rulesF - endF; if (runF < FPS) runF = FPS;
+  long total = titleF + rulesF + runF + endF, runStart = titleF + rulesF;
+  short *buf = malloc(SPF * 2 * sizeof(short));
+  double p1 = 0, p2 = 0, p3 = 0, lp = 0, lpr = 0, dAmp = 0, cut = 300, pulseT = 0, lfo = 0;
+  int lastEv = 0; uint32_t keep = rs; rs = 0x5eed1234u ^ keep; double rr; (void)rr;
+  uint32_t simrs = keep; (void)simrs;
+  for (long f = 0; f < total; f++) {
+    nBirth = nKill = 0;
+    if (f >= runStart && f < runStart + runF) { rs = simrs; for (int i = 0; i < tpf; i++) tick(); simrs = rs; }
+    rs ^= (uint32_t)f * 2654435761u; /* audio randomness, kept apart from the world's */
+    double lush = 0; for (int i = 0; i < GX * GY; i++) lush += grass[i]; lush /= GX * GY;
+    double gN = fmin(nG / 400.0, 1.5), hN = fmin(nH / 50.0, 1.2);
+    double tgtAmp = .07 + .09 * lush, tgtCut = 250 + 1400 * gN;
+    double fade = 1;
+    if (f < 3 * FPS) fade = f / (3.0 * FPS);
+    if (f > total - 8 * FPS) fade = (total - f) / (8.0 * FPS);
+    int inRun = f >= runStart && f < runStart + runF;
+    if (inRun) {
+      for (int i = 0, b = 0; i < nBirth && b < 2; i++) if (rnd() < .12 && ++b) trig(PENTA[(int)(rnd() * 8)] * (rnd() < .3 ? 2 : 1), .035, .9 + rnd(), birthX[i]);
+      for (int i = 0; i < nKill && i < 1; i++) trig(73.42 * (rnd() < .5 ? 1 : 1.5), .10, 1.4, killX[i]);
+      while (lastEv < nEv) {
+        if (lastEv > 0) { trig(587.33, .05, 7, .35); trig(880.0, .035, 6, .65); trig(1396.9, .02, 5, .5); }
+        lastEv++;
+      }
+    }
+    for (int n = 0; n < SPF; n++) {
+      dAmp += (tgtAmp - dAmp) * .00002; cut += (tgtCut - cut) * .00002;
+      lfo += 2 * M_PI * .03 / SR;
+      p1 += 2 * M_PI * 73.42 / SR; p2 += 2 * M_PI * 110.0 / SR; p3 += 2 * M_PI * 147.2 * (1 + .002 * sin(lfo * 3)) / SR;
+      double dr = sin(p1) + .55 * sin(p2) + .35 * sin(p3) + .15 * sin(3 * p1);
+      double a = 1 - exp(-2 * M_PI * cut / SR);
+      lp += (dr - lp) * a; lpr += (dr * (.9 + .1 * sin(lfo)) - lpr) * a;
+      double L = lp * dAmp * (.85 + .15 * sin(lfo)), R = lpr * dAmp * (.85 + .15 * cos(lfo));
+      if (inRun && nH > 0) {
+        pulseT += (0.35 + 0.9 * hN) / SR;
+        if (pulseT >= 1) { pulseT -= 1; trig(55.0, .07 * fmin(1, hN * 2), .35, .5); }
+      }
+      double vl = 0, vr = 0;
+      for (int i = 0; i < NV; i++) if (vo[i].on) {
+        Voice *v = &vo[i]; v->ph += 2 * M_PI * v->f / SR;
+        if (v->att < 1) v->att += 1.0 / 480; double x = sin(v->ph) * v->amp * v->att * v->att; v->amp *= v->dec; if (v->amp < 1e-5) v->on = 0;
+        vl += x * (1 - v->pan); vr += x * v->pan;
+      }
+      double wl = reverb((float)(vl + L * .3), 0, cil, cfl, CL, cbl), wr = reverb((float)(vr + R * .3), 0, cir, cfr, CR, cbr);
+      double ol = (L + vl * .8 + wl * .9) * fade, orr = (R + vr * .8 + wr * .9) * fade;
+      buf[2 * n] = (short)(tanh(ol * 1.4) * 26000); buf[2 * n + 1] = (short)(tanh(orr * 1.4) * 26000);
+    }
+    if (fwrite(buf, sizeof(short), SPF * 2, stdout) != SPF * 2) return 2;
+  }
+  return 0;
+}
+
 static const char *RULES[] = {
   "The rules of this world",
   "Grass covers the plain and grows back slowly where it is eaten.",
@@ -287,6 +375,7 @@ int main(int argc, char **argv) {
   cairo_t *cr = cairo_create(surf);
   unsigned char *rgb = malloc((size_t)VW * VH * 3);
   start(seed);
+  if (getenv("AUDIO")) return render_audio(hours, tpf);
   if (getenv("SIMONLY")) { long n = (long)(hours * 3600 * FPS) * tpf; for (long i = 0; i < n; i++) { tick(); if (i % 43200 == 0) fprintf(stderr, "day %ld G %d H %d gen %d\n", i / 1440, nG, nH, genMax); } for (int i = 0; i < nEv; i++) { char c[64]; clockstr(evTick[i], c); fprintf(stderr, "%s %s\n", c, evText[i]); } return 0; }
   long runStart = titleF + rulesF;
   int lastShown = -1; long capFrame = -100000;

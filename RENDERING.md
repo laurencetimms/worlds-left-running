@@ -42,7 +42,9 @@ A quick sped-up preview (about 3 minutes, 720p, 20 simulated minutes per frame):
 - An 8-hour video is 864,000 frames. On a 2-core machine the preview ran at about
   80 frames a second, so allow **3 to 5 hours** for the full render.
 - Expect a file of roughly **4 to 6 GB**.
-- The video currently has a silent audio track. Sound is still to come.
+- Sound is made by a second copy of the simulation running alongside (same seed, same world),
+  streamed to ffmpeg through a named pipe. Both copies must finish; `render.sh` waits for them.
+- Expect both CPU cores to be busy for the whole render.
 
 ## 4. Keeping a long render alive
 
