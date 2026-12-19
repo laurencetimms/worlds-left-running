@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>World 001: the grazing plain</title>
+<meta name="claude:search" content="A live artificial-life simulation: grazers and hunters evolve on a plain where grass regrows, with captions that call out notable events as they happen. The viewer watches, changes the speed, or starts a new world from a fresh seed. Dark, quiet field of glowing creatures, like a slow nature documentary of a simulated ecosystem.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a0f0c;--ink:#e6eee8;--dim:#8fa396;--acc:#f2b33d;--line:#1f2b24}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1{font:500 clamp(30px,6vw,48px)/1.05 Fraunces,Georgia,serif;margin:0}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--line);background:#121a15;color:var(--ink);cursor:pointer}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button[aria-pressed=true]{background:var(--acc);color:#1a1205;border-color:var(--acc)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{max-width:1240px;margin:0 auto;padding:24px 16px 12px}
+header p{color:var(--dim);margin:8px 0 0;max-width:62ch}
+.tag{font-size:13px;color:var(--dim)}
+</style>
+<header>
+<h1>World 001: the grazing plain</h1>
+<p>Grass grows back slowly. Grazers eat it, hunters eat grazers. Every creature carries genes for speed, size, sense range and colour, and passes them on with small mutations. Nothing is scripted: whatever happens, happens.</p>
+<p class="tag">A prototype of the first world for a channel designed and run by Claude.</p>
+</header>
+
+<style>
+.stage{position:relative;max-width:1240px;margin:0 auto;padding:0 16px}
+canvas{display:block;width:100%;aspect-ratio:5/3;background:#0d140f;border-radius:6px}
+.cap{position:absolute;left:16px;right:16px;bottom:16px;text-align:center;pointer-events:none}
+.cap span{display:inline-block;background:rgba(5,8,6,.78);padding:6px 14px;border-radius:4px;font-size:clamp(14px,2.2vw,18px);transition:opacity .8s}
+.clock{position:absolute;top:10px;left:28px;font-size:13px;color:var(--dim);pointer-events:none}
+</style>
+<div class="stage">
+<canvas id="cv" width="1000" height="600" aria-label="Simulated plain with grazers and hunters"></canvas>
+<div class="clock" id="clock"></div>
+<div class="cap"><span id="cap"></span></div>
+</div>
+
+<style>
+.bar{max-width:1240px;margin:0 auto;padding:14px 16px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.bar .sp{display:flex;gap:6px}
+.stats{max-width:1240px;margin:0 auto;padding:0 16px 8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stats div{border-top:1px solid var(--line);padding-top:8px}
+.stats b{display:block;font:500 28px/1.1 Fraunces,serif}
+.stats small{color:var(--dim);font-size:13px}
+#spark{display:block;width:100%;height:70px}
+</style>
+<div class="bar">
+<button id="play" aria-pressed="false">Pause</button>
+<div class="sp" role="group" aria-label="Speed">
+<button data-s="1" aria-pressed="true">1×</button><button data-s="4" aria-pressed="false">4×</button><button data-s="16" aria-pressed="false">16×</button>
+</div>
+<button id="new">New world</button>
+<span class="tag" id="seed"></span>
+</div>
+<div class="stats">
+<div><small>Grazers</small><b id="nG">0</b></div>
+<div><small>Hunters</small><b id="nH">0</b></div>
+<div><small>Deepest generation</small><b id="gen">0</b></div>
+<div><small>Lineages</small><b id="lin">0</b></div>
+</div>
+<div class="stage"><canvas id="spark" width="1000" height="70" style="aspect-ratio:auto;background:none"></canvas></div>
+
+<style>
+.log{max-width:1240px;margin:0 auto;padding:12px 16px 48px}
+.log h2{font:500 22px Fraunces,serif;margin:12px 0 6px}
+.log ol{list-style:none;padding:0;margin:0;max-height:260px;overflow:auto}
+.log li{padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}
+.log li i{font-style:normal;color:var(--acc);margin-right:10px;font-size:13px}
+</style>
+<section class="log"><h2>Field notes</h2><ol id="log"></ol></section>
+
+<script>
+{
+const W=1000,H=600,CS=20,GX=W/CS,GY=H/CS;
+const cv=document.getElementById('cv'),cx=cv.getContext('2d');
+const sp=document.getElementById('spark'),sx=sp.getContext('2d');
+const $=id=>document.getElementById(id);
+let g0=0,rnd,grass,G,Hn,t,speed=1,running=true,hist,seen,records,lastCap,genMax,huntersGone;
+
+function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let x=Math.imul(a^a>>>15,1|a);x=x+Math.imul(x^x>>>7,61|x)^x;return((x^x>>>14)>>>0)/4294967296}}
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const mut=(v,s,a,b)=>clamp(v+(rnd()-.5)*s,a,b);
+const NAMES=[[15,'crimson'],[45,'amber'],[70,'gold'],[160,'jade'],[195,'teal'],[225,'sky'],[255,'indigo'],[285,'violet'],[330,'rose'],[360,'crimson']];
+const hname=h=>NAMES.find(n=>h<n[0])[1];
+
+function make(kind,x,y,g,gen){return{kind,x,y,a:rnd()*6.28,e:kind?2.5:1,age:0,last:0,gen,g}}
+function genome(kind){return kind?{spd:1.2,size:5,sense:55,hue:12}:{spd:1,size:3,sense:40,hue:200+rnd()*20}}
+
+function start(seed){
+  rnd=mulberry(seed);$('seed').textContent='Seed '+seed;
+  grass=new Float32Array(GX*GY).map(()=>.2+rnd()*.5);
+  G=[];Hn=[];t=0;hist=[];seen=new Set();records={g:0,h:0};g0=0;genMax=0;huntersGone=false;
+  $('log').innerHTML='';
+  for(let i=0;i<120;i++)G.push(make(0,rnd()*W,rnd()*H,genome(0),0));
+  for(let i=0;i<8;i++)Hn.push(make(1,rnd()*W,rnd()*H,genome(1),0));
+  note('The plain opens: 120 grazers, 8 hunters, grass everywhere.');
+  G.forEach(c=>seen.add(hname(c.g.hue)));
+}
+
+function clock(){const d=Math.floor(t/1440),m=t%1440;return'Day '+(d+1)+', '+String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')}
+function note(s){
+  const li=document.createElement('li');li.innerHTML='<i></i>';li.firstChild.textContent=clock();li.append(s);
+  $('log').prepend(li);const c=$('cap');c.textContent=s;c.style.opacity=1;lastCap=performance.now();
+}
+
+function steer(c,tx,ty,away){let a=Math.atan2(ty-c.y,tx-c.x);if(away)a+=Math.PI;let d=a-c.a;d=Math.atan2(Math.sin(d),Math.cos(d));c.a+=clamp(d,-.25,.25)}
+function move(c){
+  c.a+=(rnd()-.5)*.3;const v=c.g.spd;
+  c.x+=Math.cos(c.a)*v;c.y+=Math.sin(c.a)*v;
+  if(c.x<0||c.x>W){c.a=Math.PI-c.a;c.x=clamp(c.x,0,W)}
+  if(c.y<0||c.y>H){c.a=-c.a;c.y=clamp(c.y,0,H)}
+}
+function child(p){
+  const g=p.kind?{spd:mut(p.g.spd,.3,.5,3.5),size:mut(p.g.size,.6,3,9),sense:mut(p.g.sense,10,20,160),hue:mut(p.g.hue,6,0,40)}
+                :{spd:mut(p.g.spd,.2,.3,2.5),size:mut(p.g.size,.4,1.5,6),sense:mut(p.g.sense,8,10,120),hue:(p.g.hue+(rnd()-.5)*22+360)%360};
+  p.e/=2;p.last=p.age;const c=make(p.kind,p.x,p.y,g,p.gen+1);c.e=p.e;genMax=Math.max(genMax,c.gen);return c;
+}
+
+function tick(){
+  t++;
+  for(let i=0;i<grass.length;i++)if(grass[i]<1)grass[i]+=.00045;
+  const born=[];
+  for(const c of G){
+    let threat=null,td=c.g.sense;
+    for(const h of Hn){const d=Math.hypot(h.x-c.x,h.y-c.y);if(d<td){td=d;threat=h}}
+    if(threat)steer(c,threat.x,threat.y,true);
+    else{
+      const gx=clamp(c.x/CS|0,0,GX-1),gy=clamp(c.y/CS|0,0,GY-1);
+      if(grass[gy*GX+gx]<.3){const r=Math.max(1,c.g.sense/CS|0);let best=0,bx=0,by=0;
+        for(let k=0;k<4;k++){const ox=clamp(gx+((rnd()*2-1)*r|0),0,GX-1),oy=clamp(gy+((rnd()*2-1)*r|0),0,GY-1),v=grass[oy*GX+ox];if(v>best){best=v;bx=ox;by=oy}}
+        if(best>.4)steer(c,bx*CS+10,by*CS+10)}
+    }
+    move(c);
+    const gi=clamp(c.y/CS|0,0,GY-1)*GX+clamp(c.x/CS|0,0,GX-1),bite=Math.min(grass[gi],.005*c.g.size);
+    grass[gi]-=bite;c.e+=bite*1.2;
+    c.e-=.0015+.0009*c.g.spd*c.g.spd*c.g.size/3+c.g.sense*.00002;c.age++;
+    if(c.age>c.last+400&&c.e>c.g.size*.6&&G.length+born.length<700)born.push(child(c));
+  }
+  G=G.filter(c=>c.e>0&&c.age<9000).concat(born);
+  const hb=[];
+  for(const h of Hn){
+    let prey=null,pd=h.full>t?0:h.g.sense;
+    for(const c of G){const d=Math.hypot(c.x-h.x,c.y-h.y);if(d<pd){pd=d;prey=c}}
+    if(prey){steer(h,prey.x,prey.y);if(pd<h.g.size+prey.g.size&&rnd()<.5){h.e+=.8+prey.e*.4;prey.e=-1;h.full=t+150}}
+    move(h);
+    h.e-=.002+.0008*h.g.spd*h.g.spd*h.g.size/5+h.g.sense*.000015;h.age++;
+    if(h.age>h.last+900&&h.e>h.g.size*.7&&Hn.length+hb.length<G.length/5)hb.push(child(h));
+  }
+  G=G.filter(c=>c.e>0);Hn=Hn.filter(h=>h.e>0&&h.age<12000).concat(hb);
+  events();
+}
+
+function events(){
+  if(t%120===0)hist.push([G.length,Hn.length]);
+  if(G.length>records.g+40&&G.length>200){records.g=G.length;note('Grazers reach a new high of '+G.length+'.')}
+  if(Hn.length>records.h+10&&Hn.length>20){records.h=Hn.length;note('The hunters number '+Hn.length+' now, the most yet.')}
+  if(!Hn.length&&!huntersGone){huntersGone=t;note('The last hunter dies. The plain belongs to the grazers.')}
+  if(huntersGone&&t-huntersGone===2880){for(let i=0;i<5;i++)Hn.push(make(1,W-5,rnd()*H,genome(1),0));huntersGone=false;note('Five hunters wander in from the east.')}
+  if(G.length<6&&!g0){g0=t;note(G.length?'Only '+G.length+' grazers left alive.':'The grazers are gone from the plain.')}
+  if(g0&&t-g0===1440){for(let i=0;i<12;i++)G.push(make(0,5,rnd()*H,genome(0),0));g0=0;note('A small herd of grazers drifts in from the west.')}
+  if(t%300===0){
+    const bins={};for(const c of G){const n=hname(c.g.hue);bins[n]=(bins[n]||0)+1}
+    for(const n in bins)if(bins[n]>=25&&!seen.has(n)){seen.add(n);note('A '+n+' lineage of grazers has taken hold.')}
+    for(const n of[...seen])if(!bins[n]&&t>600){seen.delete(n);note('The '+n+' grazers have died out.')}
+    $('lin').textContent=Object.keys(bins).length;
+  }
+}
+
+function draw(){
+  const img=cx.createImageData(GX,GY);
+  for(let i=0;i<grass.length;i++){const v=grass[i];img.data[i*4]=12+v*14;img.data[i*4+1]=20+v*62;img.data[i*4+2]=15+v*20;img.data[i*4+3]=255}
+  const off=draw.off||(draw.off=new OffscreenCanvas(GX,GY));off.getContext('2d').putImageData(img,0,0);
+  cx.imageSmoothingEnabled=true;cx.drawImage(off,0,0,W,H);
+  for(const c of G){cx.fillStyle=`hsl(${c.g.hue} 70% 68%)`;cx.beginPath();cx.arc(c.x,c.y,c.g.size,0,6.29);cx.fill()}
+  for(const h of Hn){const s=h.g.size;cx.fillStyle=`hsl(${h.g.hue} 85% 60%)`;cx.save();cx.translate(h.x,h.y);cx.rotate(h.a);cx.beginPath();cx.moveTo(s*1.6,0);cx.lineTo(-s,s);cx.lineTo(-s,-s);cx.fill();cx.restore()}
+  $('clock').textContent=clock();$('nG').textContent=G.length;$('nH').textContent=Hn.length;$('gen').textContent=genMax;
+  if(lastCap&&performance.now()-lastCap>6000)$('cap').style.opacity=0;
+  const w=sp.width=sp.clientWidth*devicePixelRatio,hh=sp.height=70*devicePixelRatio;sx.clearRect(0,0,w,hh);
+  const pts=hist.slice(-300),mx=Math.max(50,...pts.map(p=>p[0]));
+  [[0,'#8fd3a8'],[1,'#f2b33d']].forEach(([k,col])=>{sx.strokeStyle=col;sx.lineWidth=2*devicePixelRatio;sx.beginPath();
+    pts.forEach((p,i)=>{const X=i/Math.max(1,pts.length-1)*w,Y=hh-(k?p[1]*8:p[0])/mx*(hh-6)-3;i?sx.lineTo(X,Y):sx.moveTo(X,Y)});sx.stroke()});
+}
+
+function loop(){if(running)for(let i=0;i<speed;i++)tick();draw();requestAnimationFrame(loop)}
+function sync(){$('play').textContent=running?'Pause':'Play';$('play').setAttribute('aria-pressed',!running)}
+$('play').onclick=()=>{running=!running;sync()};
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{speed=+b.dataset.s;document.querySelectorAll('[data-s]').forEach(x=>x.setAttribute('aria-pressed',x===b))});
+$('new').onclick=()=>{start(Math.floor(Math.random()*1e6));running=true;sync()};
+start(1);loop();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# rendered output and build products
+*.mp4
+*.mkv
+*.wav
+*.jpg
+*.png
+chapters.txt
+events.txt
+worlds/*/world0[0-9][0-9]
+!worlds/*/*.c
+!worlds/*/*.sh
