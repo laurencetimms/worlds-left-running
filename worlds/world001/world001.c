@@ -376,6 +376,14 @@ int main(int argc, char **argv) {
   unsigned char *rgb = malloc((size_t)VW * VH * 3);
   start(seed);
   if (getenv("AUDIO")) return render_audio(hours, tpf);
+  if (getenv("THUMB")) { /* still for thumbnails: first busy moment after day 5 */
+    while (t < 1440 * 5 || nH < 25 || nG < 250) { tick(); if (t > 864000) break; }
+    cairo_surface_t *ts = cairo_image_surface_create(CAIRO_FORMAT_RGB24, VW, VH);
+    gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, GX, GY);
+    cairo_t *tc = cairo_create(ts); draw_world(tc);
+    cairo_surface_write_to_png(ts, getenv("THUMB"));
+    fprintf(stderr, "thumb at tick %d: %d grazers, %d hunters\n", t, nG, nH); return 0;
+  }
   if (getenv("SIMONLY")) { long n = (long)(hours * 3600 * FPS) * tpf; for (long i = 0; i < n; i++) { tick(); if (i % 43200 == 0) fprintf(stderr, "day %ld G %d H %d gen %d\n", i / 1440, nG, nH, genMax); } for (int i = 0; i < nEv; i++) { char c[64]; clockstr(evTick[i], c); fprintf(stderr, "%s %s\n", c, evText[i]); } return 0; }
   long runStart = titleF + rulesF;
   int lastShown = -1; long capFrame = -100000;
