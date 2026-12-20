@@ -276,7 +276,7 @@ static const char *RULES[] = {
   "The middle of the continent rises very slowly, as mountain belts do.",
   "Plants grow where water often flows. Waves wear back low coasts.",
   "Rivers, valleys and deltas are not drawn in. They appear, or they don't.",
-  "Each frame is about 170 years. The whole video is about 150 million years.",
+  "Each frame is about 100 years. The whole video is about 90 million years.",
 };
 
 /* ---------- sound ----------
