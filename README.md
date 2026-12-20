@@ -13,6 +13,6 @@ the rules are all in the code, and the captions only report what happened.
 | World | Premise | Code |
 | --- | --- | --- |
 | 001 The grazing plain | Grazers and hunters evolve on regrowing grass | [worlds/world001](worlds/world001) · [browser prototype](prototypes/world001.html) |
-| 002 Rain on a new continent | Raindrops carve valleys, rivers and deltas into a newly risen continent | [browser prototype](prototypes/world002.html) |
+| 002 Rain on a new continent | Raindrops carve valleys, rivers and deltas into a newly risen continent | [worlds/world002](worlds/world002) · [browser prototype](prototypes/world002.html) |
 
 To render a world as a video, see [RENDERING.md](RENDERING.md).

@@ -1,5 +1,12 @@
 # Rendering a world
 
+| World | Folder | Release render |
+| --- | --- | --- |
+| 001 The grazing plain | `worlds/world001` | `./render.sh 1 8` |
+| 002 Rain on a new continent | `worlds/world002` | `./render.sh 3 8` |
+
+Every world works the same way; the steps below use World 001 as the example.
+
 Each world is one C program that simulates the world and draws every frame,
 piped into ffmpeg. No GPU needed.
 
