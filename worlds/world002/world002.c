@@ -16,15 +16,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NX 384
-#define NY 216
+#define NX 768
+#define NY 432
 #define N (NX * NY)
 #define SEA 0.32f
 #define METRES 3200.0
 #define FPS 30
-#define DROPS 40          /* raindrops per frame at speed 1 */
+#define DROPS 160         /* raindrops per frame at speed 1 */
 #define UPLIFT 1.4e-6f
-#define WAVES 1.5e-6f       /* how fast waves wear a low coast, per frame */    /* rise per frame at the very centre */
+#define WAVES 3.0e-6f       /* how fast waves wear a low coast, per frame */    /* rise per frame at the very centre */
 
 static uint32_t rs;
 static double rnd(void) {
@@ -34,7 +34,7 @@ static double rnd(void) {
   return ((x ^ (x >> 14))) / 4294967296.0;
 }
 
-static float h[N], h0[N], flow[N], wet[N], upl[N], flowAvg[N];
+static float h[N], h0[N], flow[N], wet[N], upl[N], flowAvg[N], flowL[N], soil[N]; /* flowL: water remembered over longer, for drawing */
 static long drops, frameN;
 static float fscale = 1; /* turns raw flow into the same scale at any speed */
 static double moved, yearsPerDrop = 80;
@@ -58,7 +58,7 @@ static int metres(float v) { return (int)lround(fmax(0, v - SEA) / (1 - SEA) * M
 static float G64[65 * 65];
 static float sstep(float t) { return t * t * (3 - 2 * t); }
 static float vnoise(float x, float y) {
-  float v = 0, a = 1, f = 1 / 48.f, tot = 0;
+  float v = 0, a = 1, f = 1 / 96.f, tot = 0;
   for (int o = 0; o < 6; o++) {
     float X = x * f, Y = y * f; int ix = (int)floorf(X) & 63, iy = (int)floorf(Y) & 63;
     float fx = sstep(X - floorf(X)), fy = sstep(Y - floorf(Y));
@@ -79,8 +79,9 @@ static void start(uint32_t seed) {
     float r = 1 - fabsf(vnoise(x + 300, y + 300) * 2 - 1); v += r * r * .22f * (1 - d);
     h[y * NX + x] = fmaxf(0, v);
     float u = 1 - d * 1.2f, rr = 1 - fabsf(vnoise(x * .7f + 900, y * .7f + 900) * 2 - 1);
-    upl[y * NX + x] = u > 0 ? u * (.15f + 1.6f * rr * rr * rr) : 0; /* uplift follows a winding mountain belt */
+    upl[y * NX + x] = u > 0 ? sqrtf(u) * (.06f + 2.2f * rr * rr * rr * rr) : 0; /* uplift follows a winding mountain belt */
   }
+  for (int y = 0; y < NY; y++) for (int x = 0; x < NX; x++) soil[y * NX + x] = vnoise(x * 1.7f + 5000, y * 1.7f + 5000); /* patchy soils and woods */
   memcpy(h0, h, sizeof h);
   rs = seed * 2654435761u + 7;
   peak0 = peak(); land0 = landFrac();
@@ -99,13 +100,13 @@ static void deposit(int i, float fx, float fy, float s) {
 static void drop(void) {
   float x = 1 + rnd() * (NX - 3), y = 1 + rnd() * (NY - 3), dx = 0, dy = 0, v = 1, w = 1, sed = 0;
   if (h[(int)y * NX + (int)x] < SEA) return;
-  for (int k = 0; k < 80; k++) {
+  for (int k = 0; k < 160; k++) {
     int ix = (int)x, iy = (int)y, i = iy * NX + ix; float fx = x - ix, fy = y - iy, gx, gy, hh, nh, t1, t2;
     grad(x, y, &gx, &gy, &hh);
     dx = dx * .1f - gx * .9f; dy = dy * .1f - gy * .9f; float l = sqrtf(dx * dx + dy * dy); if (l < 1e-6f) break;
     dx /= l; dy /= l; x += dx; y += dy;
     if (x < 1 || y < 1 || x >= NX - 2 || y >= NY - 2) break;
-    flow[i] += w * 2.1f;
+    flow[i] += w * 4.8f;
     grad(x, y, &t1, &t2, &nh); float dh = nh - hh;
     if (hh < SEA) { deposit(i, fx, fy, sed * .5f); break; }
     float cap = fmaxf(-dh, .0005f) * v * w * 1.2f;
@@ -116,7 +117,7 @@ static void drop(void) {
       for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++) h[i + oy * NX + ox] -= er * ((ox || oy) ? .08f : .36f);
       sed += er; moved += er;
     }
-    v = sqrtf(fmaxf(0, v * v - dh * 4)); w *= .985f; if (w < .05f) break;
+    v = sqrtf(fmaxf(0, v * v - dh * 4)); w *= .99247f; if (w < .05f) break;
   }
   drops++;
 }
@@ -134,7 +135,7 @@ static int mouths(void) {
     nr++; int sp = 0; stack[sp++] = i; mlab[i] = nr;
     while (sp) {
       int j = stack[--sp]; if (flowAvg[j] > best) { best = flowAvg[j]; bigX = j % NX; bigY = j / NX; }
-      for (int oy = -2; oy <= 2; oy++) for (int ox = -2; ox <= 2; ox++) {
+      for (int oy = -4; oy <= 4; oy++) for (int ox = -4; ox <= 4; ox++) {
         int k = j + oy * NX + ox; if (k >= 0 && k < N && mlab[k] == -1) { mlab[k] = nr; stack[sp++] = k; }
       }
     }
@@ -156,12 +157,15 @@ static void events(void) {
   for (int i = 0; i < N; i++) flowAvg[i] += (flow[i] * fscale - flowAvg[i]) * .01f;
   int pk = metres(peak()), m = mouths(), cut = deepestCut(); float lf = landFrac(), g = (lf - land0) / land0;
   if (m >= 1 && !marks[0]) { marks[0] = 1; note("The first river reaches the sea."); }
-  if (m > mouthsMax + 1 && m >= 3) { mouthsMax = m; snprintf(s, 160, "%d rivers now run all the way to the sea.", m); note(s); }
+  static long lastRivers = -99999;
+  if (m >= mouthsMax + 5 && frameN - lastRivers > 9000) { lastRivers = frameN; mouthsMax = m; snprintf(s, 160, "%d rivers now run all the way to the sea.", m); note(s); }
   static const int PT[] = {3000, 2500, 2000, 1500, 1000};
   for (int k = 0; k < 5; k++) if (pk < PT[k] && metres(peak0) >= PT[k] && !marks[1 + k]) { marks[1 + k] = 1; snprintf(s, 160, "The highest peak has worn down below %d,%03d metres.", PT[k] / 1000, PT[k] % 1000); note(s); }
   if (g > .02 && !marks[7]) { marks[7] = 1; note("Deltas are pushing the coast out to sea."); }
   if (g > .05 && !marks[8]) { marks[8] = 1; note("The continent is five percent larger than when the rain began."); }
   if (g > .10 && !marks[9]) { marks[9] = 1; note("The continent is ten percent larger than when the rain began."); }
+  static const int UP[] = {4000, 4500, 5000};
+  for (int k = 0; k < 3; k++) if (pk >= UP[k] && metres(peak0) < UP[k] && !marks[40 + k]) { marks[40 + k] = 1; snprintf(s, 160, "Uplift is winning: the highest peak passes %d,%03d metres.", UP[k] / 1000, UP[k] % 1000); note(s); }
   static const int CT[] = {25, 100, 250, 500, 1000, 1500, 2000};
   for (int k = 0; k < 7; k++) if (cut >= CT[k] && !marks[10 + k]) {
     marks[10 + k] = 1;
@@ -174,14 +178,14 @@ static void events(void) {
     float mh = 0; int mi = 0; for (int i = 0; i < N; i++) if (h[i] > mh) { mh = h[i]; mi = i; }
     int x = mi % NX, y = mi / NX;
     if (px < 0) { px = x; py = y; }
-    else if (hypot(x - px, y - py) > 30 && frameN - lastSwap > 9000) {
+    else if (hypot(x - px, y - py) > 60 && frameN - lastSwap > 9000) {
       snprintf(s, 160, "A different mountain, in the %s, is now the highest on the continent.", where(x, y)); note(s); px = x; py = y; lastSwap = frameN;
     }
     if (bigX >= 0) {
       if (rx < 0 && marks[0]) { rx = bigX; ry = bigY; }
       static int candX = -1, candY = -1, held = 0;
-      if (candX >= 0 && hypot(bigX - candX, bigY - candY) < 12) held++; else { held = 0; candX = bigX; candY = bigY; }
-      if (rx >= 0 && held >= 60 && hypot(bigX - rx, bigY - ry) > 40 && frameN - lastSwap > 27000) {
+      if (candX >= 0 && hypot(bigX - candX, bigY - candY) < 24) held++; else { held = 0; candX = bigX; candY = bigY; }
+      if (rx >= 0 && held >= 60 && hypot(bigX - rx, bigY - ry) > 80 && frameN - lastSwap > 27000) {
         snprintf(s, 160, "A different river is now the largest. It meets the sea on the %s coast.", where(bigX, bigY)); note(s); rx = bigX; ry = bigY; lastSwap = frameN;
       }
     }
@@ -189,7 +193,7 @@ static void events(void) {
     if (q >= 1 && q <= 6 && !marks[30 + q]) { marks[30 + q] = 1; snprintf(s, 160, "%d million years of rain.", q * 25); note(s); }
   }
   static int pkWin = -1; static long winAt = 0;
-  if (frameN - winAt >= 27000) { if (pkWin >= 0 && marks[3] && !marks[20] && abs(pk - pkWin) < 60) { marks[20] = 1; note("The mountains now rise about as fast as the rain wears them down."); } pkWin = pk; winAt = frameN; }
+  if (frameN - winAt >= 27000) { if (pkWin >= 0 && frameN > 54000 && !marks[20] && abs(pk - pkWin) < 80) { marks[20] = 1; note("The mountains now rise about as fast as the rain wears them down."); } pkWin = pk; winAt = frameN; }
   if (0) { marks[20] = 1; note("The mountains now rise about as fast as the rain wears them down."); }
   if (marks[20] && lastPeak >= 0 && pk > lastPeak + 120 && !marks[21]) { marks[21] = 1; note("The uplift is winning: the peaks are climbing again."); }
   lastPeak = pk;
@@ -200,7 +204,8 @@ static void events(void) {
 static void frame_step(int speed) {
   float dec = powf(.985f, DROPS * speed / 120.f);
   fscale = (1 - dec) / (DROPS * speed) * (DROPS / (1 - powf(.985f, DROPS / 120.f)));
-  for (int i = 0; i < N; i++) { h[i] += UPLIFT * speed * upl[i]; flow[i] *= dec; }
+  float lm = fminf(1, .03f * speed);
+  for (int i = 0; i < N; i++) { h[i] += UPLIFT * speed * upl[i]; flowL[i] += (flow[i] * fscale - flowL[i]) * lm; flow[i] *= dec; }
   for (int k = 0; k < DROPS * speed; k++) drop();
   frameN++;
   if (frameN % 4 == 0) {
@@ -238,33 +243,58 @@ static void caption(cairo_t *cr, const char *s, double alpha) {
  * Shading comes from slightly smoothed heights, and every field is blended smoothly
  * across each cell, so ridges come out as soft curves rather than cell-sized steps. */
 static int LW, LH;
-static float shade[N], hs[N], fs[N];
-static void ramp(float v, float wv, float fl, float sh, float *r, float *g, float *b) {
-  if (v < SEA) { float dep = fminf(1, (SEA - v) / SEA); *r = 14 + 30 * (1 - dep); *g = 40 + 60 * (1 - dep); *b = 70 + 70 * (1 - dep); return; }
+static float shade[N], hs[N], fs[N], slope[N], ws[N];
+static float *tex; /* fine rock grain, fixed, at drawing resolution */
+static void ramp(float v, float wv, float fl, float sh, float tx, float rock, float *r, float *g, float *b) {
+  if (v < SEA) {
+    float dep = fminf(1, (SEA - v) / SEA), sh2 = powf(1 - dep, 6);       /* shallows glow turquoise near the coast */
+    *r = 12 + 26 * (1 - dep) + 40 * sh2; *g = 34 + 56 * (1 - dep) + 80 * sh2; *b = 62 + 70 * (1 - dep) + 60 * sh2;
+    if (SEA - v < .0025f) { float t = 1 - (SEA - v) / .0025f; *r += (225 - *r) * t * .6f; *g += (232 - *g) * t * .6f; *b += (235 - *b) * t * .6f; }
+    return;
+  }
   static const float K[6][4] = {{0, 196, 178, 132}, {.012f, 138, 128, 84}, {.25f, 128, 108, 76}, {.5f, 118, 104, 94}, {.68f, 140, 132, 128}, {.78f, 235, 237, 242}};
   float e = (v - SEA) / (1 - SEA); int k = 0; while (k < 4 && e > K[k + 1][0]) k++;
   float t = fminf(1, fmaxf(0, (e - K[k][0]) / (K[k + 1][0] - K[k][0])));
   float R = K[k][1] + (K[k + 1][1] - K[k][1]) * t, G = K[k][2] + (K[k + 1][2] - K[k][2]) * t, B = K[k][3] + (K[k + 1][3] - K[k][3]) * t;
   wv *= .9f; R = R * (1 - wv) + 70 * wv; G = G * (1 - wv) + 112 * wv; B = B * (1 - wv) + 60 * wv;
-  float f = fmaxf(0, fminf(1, (fl - 13) / 16)); f = powf(f, .7f) * .95f;
+  float f = fmaxf(0, fminf(1, (fl - 17) / 9)); f = f * f * (3 - 2 * f) * .92f;
+  sh *= 1 + tx * (.06f + .22f * rock) * (1 - f);                     /* rock grain on steep and high ground */
   R = R * (1 - f) + 60 * f; G = G * (1 - f) + 150 * f; B = B * (1 - f) + 220 * f;
   *r = R * sh; *g = G * sh; *b = B * sh;
+}
+static void make_tex(void) {
+  /* value noise at three fine scales, stretched a little along a slanting grain */
+  tex = malloc(sizeof(float) * LW * LH);
+  uint32_t keep = rs; rs = 0xC0FFEEu;
+  static float g[3][130 * 130]; for (int o = 0; o < 3; o++) for (int i = 0; i < 130 * 130; i++) g[o][i] = rnd() * 2 - 1;
+  rs = keep;
+  for (int y = 0; y < LH; y++) for (int x = 0; x < LW; x++) {
+    float v = 0, amp = .55f, sc = 6;
+    for (int o = 0; o < 3; o++, amp *= .55f, sc *= .5f) {
+      float X = (x * .9f + y * .25f) / sc, Y = (y * 1.1f) / sc; int ix = (int)X % 128, iy = (int)Y % 128; float fx = X - floorf(X), fy = Y - floorf(Y);
+      fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+      float *G = g[o];
+      v += amp * ((G[iy * 130 + ix] * (1 - fx) + G[iy * 130 + ix + 1] * fx) * (1 - fy) + (G[(iy + 1) * 130 + ix] * (1 - fx) + G[(iy + 1) * 130 + ix + 1] * fx) * fy);
+    }
+    tex[y * LW + x] = v;
+  }
 }
 static void paint_land(void) {
   /* smoothed heights for shading */
   for (int y = 0; y < NY; y++) for (int x = 0; x < NX; x++) {
-    float a = 0, fa = 0, n = 0;
+    float a = 0, fl2 = 0, wa = 0, n = 0;
     for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++) {
       int xx = x + ox, yy = y + oy; if (xx < 0 || yy < 0 || xx >= NX || yy >= NY) continue;
-      float w = (ox || oy) ? ((ox && oy) ? 1 : 2) : 4; a += h[yy * NX + xx] * w; fa += flow[yy * NX + xx] * w; n += w;
+      float w = (ox || oy) ? ((ox && oy) ? 1 : 2) : 4; int j = yy * NX + xx; a += h[j] * w; fl2 += flowL[j] * w; wa += wet[j] * w; n += w;
     }
-    hs[y * NX + x] = a / n; fs[y * NX + x] = fa / n * fscale * 1.15f;
+    hs[y * NX + x] = a / n; fs[y * NX + x] = fl2 / n * .5f + flowL[y * NX + x] * .5f; ws[y * NX + x] = wa / n;
   }
   for (int y = 0; y < NY; y++) for (int x = 0; x < NX; x++) {
     int i = y * NX + x; float v = hs[i];
     float gx = (hs[y * NX + (x < NX - 1 ? x + 1 : x)] - hs[y * NX + (x > 0 ? x - 1 : x)]) * .5f;
     float gy = (hs[(y < NY - 1 ? y + 1 : y) * NX + x] - hs[(y > 0 ? y - 1 : y) * NX + x]) * .5f;
-    shade[i] = v < SEA ? 1 : fmaxf(.4f, fminf(1.28f, 1 - (gx + gy) * 22));
+    shade[i] = v < SEA ? 1 : fmaxf(.32f, fminf(1.32f, 1 - (gx + gy) * 40));
+    slope[i] = sqrtf(gx * gx + gy * gy) * 60;
   }
   unsigned char *d = cairo_image_surface_get_data(gsurf); int st = cairo_image_surface_get_stride(gsurf);
   cairo_surface_flush(gsurf);
@@ -278,9 +308,10 @@ static void paint_land(void) {
       int x0 = (int)cx; float tx = cx - x0; int i = y0 * NX + x0;
       float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
 #define BL(A) (A[i] * w00 + A[i + 1] * w10 + A[i + NX] * w01 + A[i + NX + 1] * w11)
-      float v = BL(h), wv = BL(wet), sh = BL(shade);
+      float v = BL(h), wv = BL(ws) * (.75f + .5f * BL(soil)), sh = BL(shade) * (.94f + .12f * BL(soil));
       float fl = BL(fs);
-      float r, g, b; ramp(v, wv, fl, sh, &r, &g, &b);
+      float e = (v - SEA) / (1 - SEA), rk = fminf(1, BL(slope) * .8f + fmaxf(0, e - .25f) * 1.6f);
+      float r, g, b; ramp(v, wv, fl, sh, tex[py * LW + px], rk, &r, &g, &b);
       int R = r > 255 ? 255 : r < 0 ? 0 : r, G2 = g > 255 ? 255 : g < 0 ? 0 : g, B = b > 255 ? 255 : b < 0 ? 0 : b;
       row[px] = 0xff000000u | (R << 16) | (G2 << 8) | B;
     }
@@ -340,7 +371,7 @@ static int run(double hours, int speed, int audio) {
   FILE *chap = NULL, *evf = NULL;
   if (!audio) {
     surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, VW, VH);
-    LW = VW / 2; LH = VH / 2; gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, LW, LH);
+    LW = VW * 2 / 3; LH = VH * 2 / 3; make_tex(); gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, LW, LH);
     cr = cairo_create(surf); rgb = malloc((size_t)VW * VH * 3);
     chap = fopen("chapters.txt", "w"); evf = fopen("events.txt", "w");
     if (chap) fprintf(chap, "0:00 The rules\n");
@@ -450,7 +481,7 @@ int main(int argc, char **argv) {
     long target = (long)(atof(getenv("THUMB_AT") ? getenv("THUMB_AT") : "0.3") * hours * 3600 * FPS);
     for (long f = 0; f < target; f++) frame_step(speed);
     cairo_surface_t *ts = cairo_image_surface_create(CAIRO_FORMAT_RGB24, VW, VH);
-    LW = VW / 2; LH = VH / 2; gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, LW, LH);
+    LW = VW * 2 / 3; LH = VH * 2 / 3; make_tex(); gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, LW, LH);
     cairo_t *tc = cairo_create(ts); paint_land(); draw_land(tc);
     cairo_surface_write_to_png(ts, getenv("THUMB")); return 0;
   }
