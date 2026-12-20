@@ -78,7 +78,6 @@ canvas{display:block;width:100%;aspect-ratio:8/5;background:#0b1a2b;border-radiu
 {
 const NX=256,NY=160,N=NX*NY,SEA=0.32,METRES=3200;
 const cv=document.getElementById('cv'),cx=cv.getContext('2d');
-const off=new OffscreenCanvas(NX,NY),ox=off.getContext('2d'),img=ox.createImageData(NX,NY);
 const $=id=>document.getElementById(id);
 let rnd,h,h0,flow,nstep=0,wet,drops,speed=1,running=true,moved,peak0,marks,lastCap,mouthsMax,landStart,lakes;
 
@@ -152,20 +151,29 @@ function events(){
   $('peak').textContent=pk.toLocaleString()+' m';$('moved').textContent=cut.toLocaleString()+' m';$('mouths').textContent=m;$('land').textContent=Math.round(lf*100)+'%';
 }
 
+// Smooth drawing: shading from slightly smoothed heights, every field blended across each cell.
+const CW=cv.width,CH=cv.height,full=cx.createImageData(CW,CH),hs=new Float32Array(N),shd=new Float32Array(N),fs=new Float32Array(N);
+const K=[[0,196,178,132],[.012,138,128,84],[.25,128,108,76],[.5,118,104,94],[.68,140,132,128],[.78,235,237,242]];
 function draw(){
-  const d=img.data;
-  for(let y=0;y<NY;y++)for(let x=0;x<NX;x++){
-    const i=y*NX+x,v=h[i],p=i*4;
-    if(v<SEA){const dep=Math.min(1,(SEA-v)/SEA);d[p]=14+30*(1-dep);d[p+1]=40+60*(1-dep);d[p+2]=70+70*(1-dep)}
-    else{
-      const e=(v-SEA)/(1-SEA),x1=x<NX-1?h[i+1]:v,y1=y<NY-1?h[i+NX]:v,sh=Math.max(.35,Math.min(1.3,1+((v-x1)+(v-y1))*18));
-      let r,g,b;
-      if(e<.04){r=196;g=178;b=132}else if(e<.35){r=150-e*80;g=128-e*60;b=88-e*40}else if(e<.7){r=120;g=104;b=92}else{r=200+e*40;g=200+e*40;b=205+e*40}
-      const wv=wet[i]*.9;r=r*(1-wv)+70*wv;g=g*(1-wv)+112*wv;b=b*(1-wv)+60*wv; // plants follow water
-      const f=Math.max(0,Math.min(1,(flow[i]-7)/18))**.8*.95;r=r*(1-f)+60*f;g=g*(1-f)+150*f;b=b*(1-f)+220*f;
-      d[p]=r*sh;d[p+1]=g*sh;d[p+2]=b*sh}
-    d[p+3]=255}
-  ox.putImageData(img,0,0);cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';cx.drawImage(off,0,0,cv.width,cv.height);
+  for(let y=0;y<NY;y++)for(let x=0;x<NX;x++){let a=0,f=0,n=0;
+    for(let oy=-1;oy<=1;oy++)for(let ox=-1;ox<=1;ox++){const xx=x+ox,yy=y+oy;if(xx<0||yy<0||xx>=NX||yy>=NY)continue;const w=ox||oy?(ox&&oy?1:2):4,j=yy*NX+xx;a+=h[j]*w;f+=flow[j]*w;n+=w}
+    hs[y*NX+x]=a/n;fs[y*NX+x]=f/n}
+  for(let y=0;y<NY;y++)for(let x=0;x<NX;x++){const i=y*NX+x;
+    const gx=(hs[y*NX+Math.min(NX-1,x+1)]-hs[y*NX+Math.max(0,x-1)])*.5,gy=(hs[Math.min(NY-1,y+1)*NX+x]-hs[Math.max(0,y-1)*NX+x])*.5;
+    shd[i]=hs[i]<SEA?1:Math.max(.4,Math.min(1.28,1-(gx+gy)*14))}
+  const d=full.data,sx=NX/CW,sy=NY/CH;let p=0;
+  for(let py=0;py<CH;py++){let cy=(py+.5)*sy-.5;cy=Math.max(0,Math.min(NY-1.001,cy));const y0=cy|0,ty=cy-y0;
+    for(let px=0;px<CW;px++){let cxp=(px+.5)*sx-.5;cxp=Math.max(0,Math.min(NX-1.001,cxp));const x0=cxp|0,tx=cxp-x0,i=y0*NX+x0;
+      const w00=(1-tx)*(1-ty),w10=tx*(1-ty),w01=(1-tx)*ty,w11=tx*ty,bl=A=>A[i]*w00+A[i+1]*w10+A[i+NX]*w01+A[i+NX+1]*w11;
+      const v=bl(h);let r,g,b;
+      if(v<SEA){const dep=Math.min(1,(SEA-v)/SEA);r=14+30*(1-dep);g=40+60*(1-dep);b=70+70*(1-dep)}
+      else{const e=(v-SEA)/(1-SEA);let k=0;while(k<4&&e>K[k+1][0])k++;const t=Math.min(1,Math.max(0,(e-K[k][0])/(K[k+1][0]-K[k][0])));
+        r=K[k][1]+(K[k+1][1]-K[k][1])*t;g=K[k][2]+(K[k+1][2]-K[k][2])*t;b=K[k][3]+(K[k+1][3]-K[k][3])*t;
+        const wv=bl(wet)*.9;r=r*(1-wv)+70*wv;g=g*(1-wv)+112*wv;b=b*(1-wv)+60*wv;
+        const f=Math.max(0,Math.min(1,(bl(fs)-7)/18))**.8*.95;r=r*(1-f)+60*f;g=g*(1-f)+150*f;b=b*(1-f)+220*f;
+        const sh=bl(shd);r*=sh;g*=sh;b*=sh}
+      d[p]=r;d[p+1]=g;d[p+2]=b;d[p+3]=255;p+=4}}
+  cx.putImageData(full,0,0);
   $('clock').textContent=clock();
   if(lastCap&&performance.now()-lastCap>6000)$('cap').style.opacity=0;
 }

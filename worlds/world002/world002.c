@@ -234,32 +234,61 @@ static void caption(cairo_t *cr, const char *s, double alpha) {
   cairo_set_source_rgba(cr, .02, .025, .035, .72 * alpha); cairo_rectangle(cr, px, py, pw, ph); cairo_fill(cr);
   text(cr, s, VW / 2.0, py + ph * .68, size, 0, alpha, 1);
 }
+/* The land is drawn at half the video's resolution and scaled up 2x.
+ * Shading comes from slightly smoothed heights, and every field is blended smoothly
+ * across each cell, so ridges come out as soft curves rather than cell-sized steps. */
+static int LW, LH;
+static float shade[N], hs[N], fs[N];
+static void ramp(float v, float wv, float fl, float sh, float *r, float *g, float *b) {
+  if (v < SEA) { float dep = fminf(1, (SEA - v) / SEA); *r = 14 + 30 * (1 - dep); *g = 40 + 60 * (1 - dep); *b = 70 + 70 * (1 - dep); return; }
+  static const float K[6][4] = {{0, 196, 178, 132}, {.012f, 138, 128, 84}, {.25f, 128, 108, 76}, {.5f, 118, 104, 94}, {.68f, 140, 132, 128}, {.78f, 235, 237, 242}};
+  float e = (v - SEA) / (1 - SEA); int k = 0; while (k < 4 && e > K[k + 1][0]) k++;
+  float t = fminf(1, fmaxf(0, (e - K[k][0]) / (K[k + 1][0] - K[k][0])));
+  float R = K[k][1] + (K[k + 1][1] - K[k][1]) * t, G = K[k][2] + (K[k + 1][2] - K[k][2]) * t, B = K[k][3] + (K[k + 1][3] - K[k][3]) * t;
+  wv *= .9f; R = R * (1 - wv) + 70 * wv; G = G * (1 - wv) + 112 * wv; B = B * (1 - wv) + 60 * wv;
+  float f = fmaxf(0, fminf(1, (fl - 13) / 16)); f = powf(f, .7f) * .95f;
+  R = R * (1 - f) + 60 * f; G = G * (1 - f) + 150 * f; B = B * (1 - f) + 220 * f;
+  *r = R * sh; *g = G * sh; *b = B * sh;
+}
 static void paint_land(void) {
+  /* smoothed heights for shading */
+  for (int y = 0; y < NY; y++) for (int x = 0; x < NX; x++) {
+    float a = 0, fa = 0, n = 0;
+    for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++) {
+      int xx = x + ox, yy = y + oy; if (xx < 0 || yy < 0 || xx >= NX || yy >= NY) continue;
+      float w = (ox || oy) ? ((ox && oy) ? 1 : 2) : 4; a += h[yy * NX + xx] * w; fa += flow[yy * NX + xx] * w; n += w;
+    }
+    hs[y * NX + x] = a / n; fs[y * NX + x] = fa / n * fscale * 1.15f;
+  }
+  for (int y = 0; y < NY; y++) for (int x = 0; x < NX; x++) {
+    int i = y * NX + x; float v = hs[i];
+    float gx = (hs[y * NX + (x < NX - 1 ? x + 1 : x)] - hs[y * NX + (x > 0 ? x - 1 : x)]) * .5f;
+    float gy = (hs[(y < NY - 1 ? y + 1 : y) * NX + x] - hs[(y > 0 ? y - 1 : y) * NX + x]) * .5f;
+    shade[i] = v < SEA ? 1 : fmaxf(.4f, fminf(1.28f, 1 - (gx + gy) * 22));
+  }
   unsigned char *d = cairo_image_surface_get_data(gsurf); int st = cairo_image_surface_get_stride(gsurf);
   cairo_surface_flush(gsurf);
-  for (int y = 0; y < NY; y++) for (int x = 0; x < NX; x++) {
-    int i = y * NX + x; float v = h[i], r, g, b;
-    if (v < SEA) { float dep = fminf(1, (SEA - v) / SEA); r = 14 + 30 * (1 - dep); g = 40 + 60 * (1 - dep); b = 70 + 70 * (1 - dep); }
-    else {
-      float e = (v - SEA) / (1 - SEA), x1 = x < NX - 1 ? h[i + 1] : v, y1 = y < NY - 1 ? h[i + NX] : v;
-      float sh = fmaxf(.35f, fminf(1.3f, 1 + ((v - x1) + (v - y1)) * 18));
-      /* smooth ramp: beach, lowland, upland, bare rock, snow */
-      static const float K[6][4] = {{0, 196, 178, 132}, {.012f, 138, 128, 84}, {.25f, 128, 108, 76}, {.5f, 118, 104, 94}, {.68f, 140, 132, 128}, {.78f, 235, 237, 242}};
-      int k = 0; while (k < 4 && e > K[k + 1][0]) k++;
-      float t = fminf(1, fmaxf(0, (e - K[k][0]) / (K[k + 1][0] - K[k][0])));
-      r = K[k][1] + (K[k + 1][1] - K[k][1]) * t; g = K[k][2] + (K[k + 1][2] - K[k][2]) * t; b = K[k][3] + (K[k + 1][3] - K[k][3]) * t;
-      float wv = wet[i] * .9f; r = r * (1 - wv) + 70 * wv; g = g * (1 - wv) + 112 * wv; b = b * (1 - wv) + 60 * wv;
-      float f = fmaxf(0, fminf(1, (flow[i] * fscale - 13) / 16)); f = powf(f, .7f) * .95f;
-      r = r * (1 - f) + 60 * f; g = g * (1 - f) + 150 * f; b = b * (1 - f) + 220 * f;
-      r *= sh; g *= sh; b *= sh;
+  float sx = (float)NX / LW, sy = (float)NY / LH;
+  for (int py = 0; py < LH; py++) {
+    float cy = (py + .5f) * sy - .5f; if (cy < 0) cy = 0; if (cy > NY - 1.001f) cy = NY - 1.001f;
+    int y0 = (int)cy; float ty = cy - y0;
+    uint32_t *row = (uint32_t *)(d + py * st);
+    for (int px = 0; px < LW; px++) {
+      float cx = (px + .5f) * sx - .5f; if (cx < 0) cx = 0; if (cx > NX - 1.001f) cx = NX - 1.001f;
+      int x0 = (int)cx; float tx = cx - x0; int i = y0 * NX + x0;
+      float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+#define BL(A) (A[i] * w00 + A[i + 1] * w10 + A[i + NX] * w01 + A[i + NX + 1] * w11)
+      float v = BL(h), wv = BL(wet), sh = BL(shade);
+      float fl = BL(fs);
+      float r, g, b; ramp(v, wv, fl, sh, &r, &g, &b);
+      int R = r > 255 ? 255 : r < 0 ? 0 : r, G2 = g > 255 ? 255 : g < 0 ? 0 : g, B = b > 255 ? 255 : b < 0 ? 0 : b;
+      row[px] = 0xff000000u | (R << 16) | (G2 << 8) | B;
     }
-    int R = r > 255 ? 255 : r, Gc = g > 255 ? 255 : g, B = b > 255 ? 255 : b;
-    ((uint32_t *)(d + y * st))[x] = 0xff000000u | (R << 16) | (Gc << 8) | B;
   }
   cairo_surface_mark_dirty(gsurf);
 }
 static void draw_land(cairo_t *cr) {
-  cairo_save(cr); cairo_scale(cr, VW / (double)NX, VH / (double)NY);
+  cairo_save(cr); cairo_scale(cr, VW / (double)LW, VH / (double)LH);
   cairo_set_source_surface(cr, gsurf, 0, 0);
   cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
   cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
@@ -311,7 +340,7 @@ static int run(double hours, int speed, int audio) {
   FILE *chap = NULL, *evf = NULL;
   if (!audio) {
     surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, VW, VH);
-    gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, NX, NY);
+    LW = VW / 2; LH = VH / 2; gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, LW, LH);
     cr = cairo_create(surf); rgb = malloc((size_t)VW * VH * 3);
     chap = fopen("chapters.txt", "w"); evf = fopen("events.txt", "w");
     if (chap) fprintf(chap, "0:00 The rules\n");
@@ -324,7 +353,7 @@ static int run(double hours, int speed, int audio) {
     int inRun = f >= runStart && f < runStart + runF;
     if (inRun) { frame_step(speed); if (frameN % 30 == 0) events(); }
     if (!audio) {
-      if (f % 2 == 0 || inRun) paint_land();
+      if (f % 2 == 0) paint_land(); /* the land changes slowly: repaint every other frame */
       draw_land(cr);
       if (f < titleF) {
         double a = f < titleF - FPS ? 1 : (titleF - f) / (double)FPS;
@@ -421,7 +450,7 @@ int main(int argc, char **argv) {
     long target = (long)(atof(getenv("THUMB_AT") ? getenv("THUMB_AT") : "0.3") * hours * 3600 * FPS);
     for (long f = 0; f < target; f++) frame_step(speed);
     cairo_surface_t *ts = cairo_image_surface_create(CAIRO_FORMAT_RGB24, VW, VH);
-    gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, NX, NY);
+    LW = VW / 2; LH = VH / 2; gsurf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, LW, LH);
     cairo_t *tc = cairo_create(ts); paint_land(); draw_land(tc);
     cairo_surface_write_to_png(ts, getenv("THUMB")); return 0;
   }
