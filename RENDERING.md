@@ -66,3 +66,19 @@ tail -f render.log      # ffmpeg prints frame count and speed
 It is finished when `render.log` ends with `wrote world001_seed1_8h.mp4`.
 To check the result: `ffprobe -v error -show_entries format=duration -of csv=p=0 world001_seed1_8h.mp4`
 should print about `28800`.
+
+## 5. Getting the file down
+
+A full render is several gigabytes, too big to download in one go. Cut it into pieces:
+
+```
+./package.sh worlds/world002/world002_seed3_8h.mp4
+```
+
+That makes a `world002_seed3_8h_pieces` folder with pieces of up to 1.9 GB, a SHA-256
+checksum, and two join scripts. Hand over everything in that folder. On Windows, put all
+the files in one folder and double-click `join.bat`: it rebuilds the video and prints its
+checksum to compare. On Mac or Linux, run `./join.sh`. Give a smaller size if needed,
+such as `./package.sh FILE 900M`.
+
+Also hand over `chapters.txt` from the world's folder.
