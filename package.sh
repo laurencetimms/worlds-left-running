@@ -12,6 +12,6 @@ PARTS=$(cd "$OUT" && ls "$NAME".part-* | sort)
 { printf '@echo off\r\nrem Joins the pieces back into %s\r\ncopy /b ' "$NAME"
   printf '%s' "$(echo $PARTS | sed 's/ / + /g')"
   printf ' "%s"\r\ncertutil -hashfile "%s" SHA256\r\necho Compare with the hash in %s.sha256\r\npause\r\n' "$NAME" "$NAME" "$NAME"; } > "$OUT/join.bat"
-{ echo '#!/usr/bin/env sh'; echo "cat $PARTS > \"$NAME\" && sha256sum -c \"$NAME.sha256\""; } > "$OUT/join.sh"
+{ echo "#!/usr/bin/env sh"; echo "cat $(echo $PARTS) > \"$NAME\" && sha256sum -c \"$NAME.sha256\""; } > "$OUT/join.sh"
 chmod +x "$OUT/join.sh"
 echo "Pieces, checksum and join scripts are in $OUT:"; ls -la "$OUT"
